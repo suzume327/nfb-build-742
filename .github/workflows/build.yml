@@ -43,7 +43,7 @@ jobs:
       - name: Theos
         working-directory: main
         run: |
-          make SIDELOADED=1
+          make -k SIDELOADED=1
           cp .theos/obj/debug/BHTwitter.dylib ../
           otool -L ../BHTwitter.dylib
       - name: Launch template

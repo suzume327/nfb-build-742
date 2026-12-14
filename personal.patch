@@ -12,21 +12,21 @@ index 348f3d8..5af2196 100644
  BHTwitter_CFLAGS = -Isrc -Ideps/ffmpeg-kit-next/build -fobjc-arc -Wno-deprecated-declarations -Wno-nullability-completeness -Wno-unused-function -Wno-unused-property-ivar -Wno-error -DNFB_VERSION_STRING='"$(NFB_NAME) v$(NFB_VERSION)"' -DNFB_COMMIT_STRING='"$(NFB_COMMIT)"'
  
 diff --git a/src/Core/BHTSettings.m b/src/Core/BHTSettings.m
-index 49da117..f48806b 100644
+index 49da117..312d080 100644
 --- a/src/Core/BHTSettings.m
 +++ b/src/Core/BHTSettings.m
-@@ -41,6 +41,11 @@ static NSDictionary<NSString*, NSDictionary*>* BHTSettingsPages(void) {
+@@ -40,6 +40,11 @@ static NSDictionary<NSString*, NSDictionary*>* BHTSettingsPages(void) {
+                 @"titleKey": @"MODERN_SETTINGS_APPEARANCE_TITLE",
                  @"subtitleKey": @"MODERN_SETTINGS_APPEARANCE_SUBTITLE",
                  @"settings": @[
-                     @{
++                    @{
 +                        @"titleKey": @"カスタム背景",
 +                        @"action": @"openPersonal:",
 +                        @"type": @"button"
 +                    },
-+                    {
+                     @{
                          @"titleKey": @"THEME_OPTION_TITLE",
                          @"action": @"showThemeViewController:",
-                         @"type": @"button"
 diff --git a/src/Hooks/HomeBars/HomeBars.x b/src/Hooks/HomeBars/HomeBars.x
 index 8d8fd3e..646940f 100644
 --- a/src/Hooks/HomeBars/HomeBars.x
@@ -161,7 +161,7 @@ index 8883579..a8ff2a6 100644
  
 diff --git a/src/Personal.x b/src/Personal.x
 new file mode 100644
-index 0000000..1940f39
+index 0000000..e3e5974
 --- /dev/null
 +++ b/src/Personal.x
 @@ -0,0 +1,253 @@
@@ -199,7 +199,7 @@ index 0000000..1940f39
 +    dispatch_async(queue,^{ @autoreleasepool {
 +        CGImageSourceRef s=CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],NULL);
 +        if(!s)return;
-+        CGImageRef thumb=CGImageSourceCreateThumbnailAtIndex(s,0,(__bridge CFDictionaryRef)@{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,(id)kCGImageSourceThumbnailMaxPixelSize:@1920,(id)kCGImageSourceCreateThumbnailWithTransform:@YES});
++        CGImageRef thumb=CGImageSourceCreateThumbnailAtIndex(s,0,(__bridge CFDictionaryRef)@{(__bridge id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,(__bridge id)kCGImageSourceThumbnailMaxPixelSize:@1920,(__bridge id)kCGImageSourceCreateThumbnailWithTransform:@YES});
 +        CFRelease(s);if(!thumb)return;
 +        CIImage *ci=[CIImage imageWithCGImage:thumb];CGImageRelease(thumb);
 +        CGRect bounds=ci.extent;
