@@ -28,10 +28,10 @@ index 49da117..f48806b 100644
                          @"action": @"showThemeViewController:",
                          @"type": @"button"
 diff --git a/src/Hooks/HomeBars/HomeBars.x b/src/Hooks/HomeBars/HomeBars.x
-index 8d8fd3e..a88a8ad 100644
+index 8d8fd3e..646940f 100644
 --- a/src/Hooks/HomeBars/HomeBars.x
 +++ b/src/Hooks/HomeBars/HomeBars.x
-@@ -1,4 +1,18 @@
+@@ -1,4 +1,19 @@
  #import "HomeBars.h"
 +#import <objc/runtime.h>
 +static char NFBSkip;
@@ -45,12 +45,13 @@ index 8d8fd3e..a88a8ad 100644
 +    return i >= 0 && objc_getAssociatedObject(vc,&NFBSkip) ? i+1 : i;
 +}
 +@interface UIViewController (NFBTabs)
++- (void)setSelectedIndexWithoutAnimation:(NSInteger)i;
 +- (void)setTabBarHideMode:(NSInteger)v;
 +@end
  
  // MARK: - Hide custom timelines
  
-@@ -6,6 +20,31 @@
+@@ -6,6 +21,33 @@
  // handing it an empty array hides the tabs without touching persisted state.
  %hook _TtC32TwitterHomeFeatureImplementation35HomeTimelineContainerViewController
  
@@ -62,6 +63,8 @@ index 8d8fd3e..a88a8ad 100644
 +    BOOL before = objc_getAssociatedObject(vc,&NFBSkip)!=nil;
 +    objc_setAssociatedObject(vc,&NFBSkip,skip ? @YES : nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 +    if (skip && !before) dispatch_async(dispatch_get_main_queue(), ^{
++        if (!objc_getAssociatedObject(vc,&NFBSkip)) return;
++        if ([vc respondsToSelector:@selector(setSelectedIndexWithoutAnimation:)]) [(UIViewController*)vc setSelectedIndexWithoutAnimation:0];
 +        if ([vc respondsToSelector:@selector(setTabBarHideMode:)]) [(UIViewController*)vc setTabBarHideMode:1];
 +    });
 +    return skip ? n-1 : n;
@@ -82,14 +85,40 @@ index 8d8fd3e..a88a8ad 100644
  - (void)pinnedTimelinesRepository:(id)repository
      didChangeWithPinnedTimelineModels:(NSArray*)models {
      PinnedTimelinesRepository = repository;
-@@ -20,6 +59,7 @@
+@@ -15,23 +57,30 @@
+     BOOL hide = [BHTSettings boolForKey:@"hide_custom_timelines"];
+ 
+     %orig(repository, hide ? @[] : models);
+-    SyncHomeAddTabButton(self, hide);
++    SyncHomeAddTabButton(self, followingOnly() || hide);
+ }
  
  - (id)tfn_navigationBarAccessoryView {
      id accessoryView = %orig;
+-    SyncHomeAddTabButton(self, [BHTSettings boolForKey:@"hide_custom_timelines"]);
 +    if (followingOnly()) return nil;
-     SyncHomeAddTabButton(self, [BHTSettings boolForKey:@"hide_custom_timelines"]);
++    SyncHomeAddTabButton(self, followingOnly() || [BHTSettings boolForKey:@"hide_custom_timelines"]);
      return accessoryView;
  }
+ 
+ - (void)viewDidAppear:(BOOL)animated {
+     %orig;
+-    SyncHomeAddTabButton(self, [BHTSettings boolForKey:@"hide_custom_timelines"]);
++    SyncHomeAddTabButton(self, followingOnly() || [BHTSettings boolForKey:@"hide_custom_timelines"]);
+     attachNeoFreeBirdSettingsGesture((UIViewController*)self);
+ }
+ 
+ %end
+ 
++%hook _TtC10TFNUISwift29LegacySegmentedViewController
++- (void)setTabBarHideMode:(NSInteger)mode {
++    %orig(objc_getAssociatedObject(self,&NFBSkip) ? 1 : mode);
++}
++%end
++
+ // While hiding, the overridden pinned-tabs feature switches make the app compute
+ // an empty pinned list; freeze writes so it can't overwrite the real tabs.
+ %hook _TtC32TwitterHomeFeatureImplementation31CachedPinnedTimelinesRepository
 diff --git a/src/Hooks/Theme/Theme.x b/src/Hooks/Theme/Theme.x
 index 8883579..a8ff2a6 100644
 --- a/src/Hooks/Theme/Theme.x
@@ -132,10 +161,10 @@ index 8883579..a8ff2a6 100644
  
 diff --git a/src/Personal.x b/src/Personal.x
 new file mode 100644
-index 0000000..01df463
+index 0000000..1940f39
 --- /dev/null
 +++ b/src/Personal.x
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,253 @@
 +#import <UIKit/UIKit.h>
 +#import <PhotosUI/PhotosUI.h>
 +#import <CoreImage/CoreImage.h>
@@ -324,6 +353,14 @@ index 0000000..01df463
 +        v.backgroundColor=[bg colorWithAlphaComponent:[prefs[@"card"] doubleValue]];
 +    }else if(color && CGColorGetAlpha(color.CGColor)>0)v.backgroundColor=UIColor.clearColor;
 +}
++static void locateTabBar(UIView *v,NFBSurface *s,int depth){
++    if(!v||depth<0||v.hidden||[v isKindOfClass:UIScrollView.class])return;
++    NSString *n=NSStringFromClass(v.class);
++    if([n isEqual:@"TFNCustomTabBar"]||[n isEqual:@"TFNTabBar"]||[n isEqual:@"XNavigation.TabBarView"]||[v isKindOfClass:UITabBar.class]){
++        clearBar(v,s,NO);return;
++    }
++    for(UIView *sub in v.subviews)locateTabBar(sub,s,depth-1);
++}
 +static void updateTable(UITableView *t,UIViewController *vc,BOOL show){
 +    setup();
 +    NFBSurface *s=objc_getAssociatedObject(t,&stateKey);
@@ -333,7 +370,7 @@ index 0000000..01df463
 +            id c=[s.colors objectForKey:v];v.backgroundColor=c==NSNull.null?nil:c;
 +            objc_setAssociatedObject(v,&cellKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 +        }
-+        if(t.backgroundView==s.canvas)t.backgroundView=s.prior;
++        if(s.canvas && t.backgroundView==s.canvas)t.backgroundView=s.prior;
 +        objc_setAssociatedObject(t,&stateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 +    }
 +    if(!show||!vc)return;
@@ -349,7 +386,7 @@ index 0000000..01df463
 +    s.image.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
 +    s.image.image=wall;s.image.alpha=[prefs[@"opacity"] doubleValue];[s.canvas addSubview:s.image];t.backgroundView=s.canvas;
 +    if([prefs[@"header"] boolValue])clearBar(vc.navigationController.navigationBar,s,NO);
-+    if([prefs[@"tabs"] boolValue])clearBar(vc.tabBarController.tabBar,s,NO);
++    if([prefs[@"tabs"] boolValue])locateTabBar(t.window,s,9);
 +}
 +%hook TFNItemsDataViewController
 +- (void)viewDidAppear:(BOOL)animated {
