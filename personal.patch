@@ -1,0 +1,398 @@
+diff --git a/Makefile b/Makefile
+index 348f3d8..5af2196 100644
+--- a/Makefile
++++ b/Makefile
+@@ -9,7 +9,7 @@ NFB_VERSION := $(shell sed -n 's/^Version: //p' control)
+ NFB_COMMIT := $(shell git rev-parse --short HEAD)
+ 
+ BHTwitter_FILES = $(shell find src \( -name '*.x' -o -name '*.m' \) | sort)
+-BHTwitter_FRAMEWORKS = UIKit Foundation AVFoundation AVKit CoreMotion GameController VideoToolbox Accelerate CoreMedia CoreVideo CoreImage CoreGraphics ImageIO Photos CoreServices SystemConfiguration SafariServices Security QuartzCore WebKit SceneKit UniformTypeIdentifiers
++BHTwitter_FRAMEWORKS = UIKit PhotosUI Foundation AVFoundation AVKit CoreMotion GameController VideoToolbox Accelerate CoreMedia CoreVideo CoreImage CoreGraphics ImageIO Photos CoreServices SystemConfiguration SafariServices Security QuartzCore WebKit SceneKit UniformTypeIdentifiers
+ BHTwitter_OBJ_FILES = $(shell find deps/ffmpeg-kit-next/build/lib -name '*.a')
+ BHTwitter_CFLAGS = -Isrc -Ideps/ffmpeg-kit-next/build -fobjc-arc -Wno-deprecated-declarations -Wno-nullability-completeness -Wno-unused-function -Wno-unused-property-ivar -Wno-error -DNFB_VERSION_STRING='"$(NFB_NAME) v$(NFB_VERSION)"' -DNFB_COMMIT_STRING='"$(NFB_COMMIT)"'
+ 
+diff --git a/src/Core/BHTSettings.m b/src/Core/BHTSettings.m
+index 49da117..f48806b 100644
+--- a/src/Core/BHTSettings.m
++++ b/src/Core/BHTSettings.m
+@@ -41,6 +41,11 @@ static NSDictionary<NSString*, NSDictionary*>* BHTSettingsPages(void) {
+                 @"subtitleKey": @"MODERN_SETTINGS_APPEARANCE_SUBTITLE",
+                 @"settings": @[
+                     @{
++                        @"titleKey": @"カスタム背景",
++                        @"action": @"openPersonal:",
++                        @"type": @"button"
++                    },
++                    {
+                         @"titleKey": @"THEME_OPTION_TITLE",
+                         @"action": @"showThemeViewController:",
+                         @"type": @"button"
+diff --git a/src/Hooks/HomeBars/HomeBars.x b/src/Hooks/HomeBars/HomeBars.x
+index 8d8fd3e..a88a8ad 100644
+--- a/src/Hooks/HomeBars/HomeBars.x
++++ b/src/Hooks/HomeBars/HomeBars.x
+@@ -1,4 +1,18 @@
+ #import "HomeBars.h"
++#import <objc/runtime.h>
++static char NFBSkip;
++static BOOL followingOnly(void) {
++    static BOOL enabled;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{ enabled = [NSUserDefaults.standardUserDefaults boolForKey:@"personal.follow"]; });
++    return enabled;
++}
++static NSInteger sourceIndex(id vc, NSInteger i) {
++    return i >= 0 && objc_getAssociatedObject(vc,&NFBSkip) ? i+1 : i;
++}
++@interface UIViewController (NFBTabs)
++- (void)setTabBarHideMode:(NSInteger)v;
++@end
+ 
+ // MARK: - Hide custom timelines
+ 
+@@ -6,6 +20,31 @@
+ // handing it an empty array hides the tabs without touching persisted state.
+ %hook _TtC32TwitterHomeFeatureImplementation35HomeTimelineContainerViewController
+ 
++// 12.51 exposes the legacy segmented data source. Omit only the first page.
++- (NSInteger)numberOfTabsIn:(id)vc {
++    NSInteger n = %orig;
++    if (!followingOnly() || !vc) return n;
++    BOOL skip = n >= 2;
++    BOOL before = objc_getAssociatedObject(vc,&NFBSkip)!=nil;
++    objc_setAssociatedObject(vc,&NFBSkip,skip ? @YES : nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    if (skip && !before) dispatch_async(dispatch_get_main_queue(), ^{
++        if ([vc respondsToSelector:@selector(setTabBarHideMode:)]) [(UIViewController*)vc setTabBarHideMode:1];
++    });
++    return skip ? n-1 : n;
++}
++- (id)segmentedViewController:(id)vc pageViewControllerAtIndex:(NSInteger)i {
++    return %orig(vc,sourceIndex(vc,i));
++}
++- (id)segmentedViewController:(id)vc descriptorAtIndex:(NSInteger)i {
++    return %orig(vc,sourceIndex(vc,i));
++}
++- (void)selectTimelineVariant:(NSInteger)v shouldRefresh:(BOOL)refresh {
++    %orig(followingOnly() && v==0 ? 1 : v,refresh);
++}
++- (void)selectFilteredTimelineVariant:(NSInteger)v shouldRefresh:(BOOL)refresh {
++    %orig(followingOnly() && v==0 ? 1 : v,refresh);
++}
++
+ - (void)pinnedTimelinesRepository:(id)repository
+     didChangeWithPinnedTimelineModels:(NSArray*)models {
+     PinnedTimelinesRepository = repository;
+@@ -20,6 +59,7 @@
+ 
+ - (id)tfn_navigationBarAccessoryView {
+     id accessoryView = %orig;
++    if (followingOnly()) return nil;
+     SyncHomeAddTabButton(self, [BHTSettings boolForKey:@"hide_custom_timelines"]);
+     return accessoryView;
+ }
+diff --git a/src/Hooks/Theme/Theme.x b/src/Hooks/Theme/Theme.x
+index 8883579..a8ff2a6 100644
+--- a/src/Hooks/Theme/Theme.x
++++ b/src/Hooks/Theme/Theme.x
+@@ -325,6 +325,21 @@
+     UIView* glyph = BHTPrepareLegacyTabLayout(self);
+     %orig;
+     BHTFinishLegacyTabLayout(self, glyph);
++    if ([self respondsToSelector:@selector(imageName)] && [self respondsToSelector:@selector(imageView)]) {
++        NSString *name = self.imageName.lowercaseString ?: @"";
++        NSString *page = self.scribePage.lowercaseString ?: @"";
++        for (NSString *k in @[@"home",@"search",@"notification",@"message"]) {
++            if (![name containsString:k] && ![page containsString:k] &&
++                !([k isEqual:@"message"] && ([page isEqual:@"dm"] || [page isEqual:@"chat"])) &&
++                !([k isEqual:@"search"] && [page isEqual:@"explore"])) continue;
++            UIImage *img = [UIImage imageNamed:[NSString stringWithFormat:@"Personal-%@%@.png",k,self.selected ? @"-selected" : @""]];
++            if (img && self.imageView.image != img) {
++                self.imageView.image = img;
++                self.imageView.contentMode = UIViewContentModeScaleAspectFit;
++            }
++            break;
++        }
++    }
+ }
+ 
+ - (void)_t1_updateImageViewAnimated:(BOOL)animated {
+@@ -373,6 +388,13 @@
+         }
+     }
+ 
++    if ([titleView isKindOfClass:UIImageView.class]) {
++        UIImage *logo = [UIImage imageNamed:@"PersonalLogo.png"];
++        if (logo) {
++            ((UIImageView*)titleView).image = [logo imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
++            titleView.contentMode = UIViewContentModeScaleAspectFit;
++        }
++    }
+     return titleView;
+ }
+ 
+diff --git a/src/Personal.x b/src/Personal.x
+new file mode 100644
+index 0000000..01df463
+--- /dev/null
++++ b/src/Personal.x
+@@ -0,0 +1,245 @@
++#import <UIKit/UIKit.h>
++#import <PhotosUI/PhotosUI.h>
++#import <CoreImage/CoreImage.h>
++#import <ImageIO/ImageIO.h>
++#import <objc/runtime.h>
++#import "Hooks/HookHelpers.h"
++
++static NSString *const configKey=@"personal.wall";
++static NSMutableDictionary *prefs;
++static UIImage *wall;
++static NSInteger revision, generation;
++static NSHashTable *active;
++static char stateKey,cellKey,barKey;
++static NSString *filePath(void){
++    return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"NFBPersonal/photo.jpg"];
++}
++static UIColor *base(void){
++    unsigned n=[prefs[@"rgb"] unsignedIntValue];
++    return [UIColor colorWithRed:((n>>16)&255)/255. green:((n>>8)&255)/255. blue:(n&255)/255. alpha:1];
++}
++static void refresh(void){
++    revision++;
++    for (UITableView *t in active.allObjects) [t setNeedsLayout];
++}
++static void render(void){
++    NSInteger ticket=++generation;
++    CGFloat light=[prefs[@"brightness"] doubleValue],blur=[prefs[@"blur"] doubleValue];
++    NSString *path=[NSFileManager.defaultManager fileExistsAtPath:filePath()]?filePath():[NSBundle.mainBundle pathForResource:@"PersonalWall" ofType:@"png"];
++    if(!path){wall=nil;refresh();return;}
++    static dispatch_queue_t queue; static dispatch_once_t once;
++    dispatch_once(&once,^{queue=dispatch_queue_create("personal.image",DISPATCH_QUEUE_SERIAL);});
++    dispatch_async(queue,^{ @autoreleasepool {
++        CGImageSourceRef s=CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],NULL);
++        if(!s)return;
++        CGImageRef thumb=CGImageSourceCreateThumbnailAtIndex(s,0,(__bridge CFDictionaryRef)@{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,(id)kCGImageSourceThumbnailMaxPixelSize:@1920,(id)kCGImageSourceCreateThumbnailWithTransform:@YES});
++        CFRelease(s);if(!thumb)return;
++        CIImage *ci=[CIImage imageWithCGImage:thumb];CGImageRelease(thumb);
++        CGRect bounds=ci.extent;
++        ci=[ci imageByApplyingFilter:@"CIColorControls" withInputParameters:@{kCIInputBrightnessKey:@(light)}];
++        if(blur>0)ci=[[ci imageByClampingToExtent] imageByApplyingFilter:@"CIGaussianBlur" withInputParameters:@{kCIInputRadiusKey:@(blur)}];
++        static CIContext *ctx; if(!ctx)ctx=[CIContext contextWithOptions:nil];
++        CGImageRef out=[ctx createCGImage:ci fromRect:bounds];if(!out)return;
++        UIImage *image=[UIImage imageWithCGImage:out];CGImageRelease(out);
++        dispatch_async(dispatch_get_main_queue(),^{ if(ticket==generation){wall=image;refresh();} });
++    }});
++}
++static void setup(void){
++    if(prefs)return;
++    prefs=[@{@"enabled":@NO,@"home":@YES,@"list":@YES,@"profile":@NO,@"thread":@NO,@"rgb":@0x192430,@"brightness":@0,@"blur":@0,@"opacity":@0.65,@"card":@0.84,@"header":@NO,@"tabs":@NO} mutableCopy];
++    [prefs addEntriesFromDictionary:[NSUserDefaults.standardUserDefaults dictionaryForKey:configKey]?:@{}];
++    if(!active)active=[NSHashTable weakObjectsHashTable];
++    if([prefs[@"enabled"] boolValue])render();
++}
++static void save(void){
++    [NSUserDefaults.standardUserDefaults setObject:prefs forKey:configKey];refresh();
++}
++
++@interface NFBPersonalSettings : UITableViewController <PHPickerViewControllerDelegate,UIColorPickerViewControllerDelegate>
++@end
++@implementation NFBPersonalSettings
++- (instancetype)init {return [super initWithStyle:UITableViewStyleInsetGrouped];}
++- (void)viewDidLoad { [super viewDidLoad];setup();self.title=@"カスタム背景"; }
++- (NSArray*)keys {return @[@"enabled",@"photo",@"rgb",@"brightness",@"blur",@"opacity",@"card",@"header",@"tabs",@"home",@"list",@"profile",@"thread",@"reset",@"follow"];}
++- (NSInteger)numberOfSectionsInTableView:(UITableView*)t{return 4;}
++- (NSInteger)tableView:(UITableView*)t numberOfRowsInSection:(NSInteger)s{return [(@[@9,@4,@1,@1])[s] integerValue];}
++- (NSString*)tableView:(UITableView*)t titleForHeaderInSection:(NSInteger)s{return (@[@"固定背景",@"適用する画面",@"背景をリセット",@"ホーム"])[s];}
++- (NSString*)tableView:(UITableView*)t titleForFooterInSection:(NSInteger)s{
++    if(s==3)return @"おすすめと切り替えバーを非表示にします。変更後はアプリを終了し、再起動してください。";
++    if(s==0)return @"背景はスクロール中も固定されます。画像を隠すには不透明度を 0 にします。";
++    return nil;
++}
++- (NSInteger)index:(NSIndexPath*)p{return p.row+[(@[@0,@9,@13,@14])[p.section] integerValue];}
++- (UITableViewCell*)tableView:(UITableView*)t cellForRowAtIndexPath:(NSIndexPath*)p {
++    NSInteger i=[self index:p];NSString *k=self.keys[i];
++    UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
++    c.textLabel.text=(@[@"背景を有効にする",@"写真を選ぶ",@"背景色",@"明るさ",@"ぼかし",@"画像の不透明度",@"投稿の不透明度",@"透明ヘッダー",@"透明タブバー",@"ホーム",@"リスト",@"プロフィール",@"会話スレッド",@"初期設定に戻す",@"フォロー中に固定"])[i];
++    c.textLabel.adjustsFontSizeToFitWidth=YES;
++    if(i==1||i==2||i==13){
++        c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
++        if(i==2){UIView *v=[[UIView alloc]initWithFrame:CGRectMake(0,0,34,28)];v.backgroundColor=base();v.layer.cornerRadius=6;c.accessoryView=v;}
++        if(i==13)c.textLabel.textColor=UIColor.systemRedColor;
++    } else if(i>=3&&i<=6){
++        UISlider *v=[[UISlider alloc]initWithFrame:CGRectMake(0,0,135,32)];v.tag=i;
++        v.minimumValue=i==3?-.6:0;v.maximumValue=i==3?.6:i==4?40:1;v.value=[prefs[k] floatValue];v.continuous=NO;
++        c.detailTextLabel.text=[NSString stringWithFormat:@"%.2f",v.value];
++        [v addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=v;
++    }else{
++        UISwitch *v=[UISwitch new];v.tag=i;v.on=i==14?[NSUserDefaults.standardUserDefaults boolForKey:@"personal.follow"]:[prefs[k] boolValue];
++        [v addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=v;
++    }
++    return c;
++}
++- (void)change:(UIControl*)v {
++    NSInteger i=v.tag;
++    if(i==14){[NSUserDefaults.standardUserDefaults setBool:((UISwitch*)v).on forKey:@"personal.follow"];return;}
++    prefs[self.keys[i]]=[v isKindOfClass:UISlider.class]?@(((UISlider*)v).value):@(((UISwitch*)v).on);
++    save();if(i==0||i==3||i==4)render();
++    if(i>=3&&i<=6)[self.tableView reloadData];
++}
++- (void)tableView:(UITableView*)t didSelectRowAtIndexPath:(NSIndexPath*)p {
++    [t deselectRowAtIndexPath:p animated:YES];NSInteger i=[self index:p];
++    if(i==1){
++        PHPickerConfiguration *cfg=[PHPickerConfiguration new];cfg.filter=PHPickerFilter.imagesFilter;cfg.selectionLimit=1;
++        PHPickerViewController *vc=[[PHPickerViewController alloc]initWithConfiguration:cfg];vc.delegate=self;[self presentViewController:vc animated:YES completion:nil];
++    }else if(i==2){
++        UIColorPickerViewController *vc=[UIColorPickerViewController new];vc.selectedColor=base();vc.supportsAlpha=NO;vc.delegate=self;[self presentViewController:vc animated:YES completion:nil];
++    }else if(i==13){
++        UIAlertController *a=[UIAlertController alertControllerWithTitle:@"背景をリセット" message:@"選んだ写真のアプリ内コピーと背景設定を削除します。" preferredStyle:UIAlertControllerStyleAlert];
++        [a addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];
++        [a addAction:[UIAlertAction actionWithTitle:@"リセット" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
++            generation++;wall=nil;prefs=nil;[NSFileManager.defaultManager removeItemAtPath:filePath() error:nil];[NSUserDefaults.standardUserDefaults removeObjectForKey:configKey];setup();refresh();[t reloadData];
++        }]];[self presentViewController:a animated:YES completion:nil];
++    }
++}
++- (void)colorPickerViewControllerDidSelectColor:(UIColorPickerViewController*)vc {
++    CGFloat r,g,b,a;if([vc.selectedColor getRed:&r green:&g blue:&b alpha:&a]){
++        prefs[@"rgb"]=@((int)round(r*255)*65536+(int)round(g*255)*256+(int)round(b*255));save();[self.tableView reloadData];
++    }
++}
++- (void)picker:(PHPickerViewController*)picker didFinishPicking:(NSArray<PHPickerResult*>*)results {
++    [picker dismissViewControllerAnimated:YES completion:nil];
++    if(!results.count)return;
++    NSInteger ticket=++generation;
++    [results.firstObject.itemProvider loadObjectOfClass:UIImage.class completionHandler:^(id<NSItemProviderReading> obj,NSError *err){
++        UIImage *im=(UIImage*)obj; NSData *data=nil;
++        if(im && im.size.width>0 && im.size.height>0){
++            CGFloat f=MIN(1,1920/MAX(im.size.width,im.size.height));
++            CGSize size=CGSizeMake(im.size.width*f,im.size.height*f);
++            UIGraphicsImageRendererFormat *fmt=[UIGraphicsImageRendererFormat defaultFormat];fmt.scale=1;
++            data=[[[UIGraphicsImageRenderer alloc]initWithSize:size format:fmt] JPEGDataWithCompressionQuality:0.91 actions:^(UIGraphicsImageRendererContext *c){[im drawInRect:(CGRect){CGPointZero,size}];}];
++        }
++        dispatch_async(dispatch_get_main_queue(),^{
++            if(ticket!=generation)return;
++            [NSFileManager.defaultManager createDirectoryAtPath:filePath().stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
++            if([data writeToFile:filePath() atomically:YES]){prefs[@"enabled"]=@YES;save();render();[self.tableView reloadData];}
++            else {UIAlertController *a=[UIAlertController alertControllerWithTitle:@"写真を保存できませんでした" message:nil preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:0 handler:nil]];[self presentViewController:a animated:YES completion:nil];}
++        });
++    }];
++}
++@end
++
++@interface NFBSurface : NSObject
++@property(nonatomic,strong) UIView *prior;
++@property(nonatomic,strong) UIView *canvas;
++@property(nonatomic,strong) UIImageView *image;
++@property(nonatomic,weak) UIViewController *owner;
++@property(nonatomic,copy) NSString *scope;
++@property(nonatomic,strong) NSMapTable *colors;
++@property(nonatomic,strong) NSMapTable *bars;
++@property(nonatomic) NSInteger rev;
++@end
++@implementation NFBSurface
++@end
++static void restoreBars(NFBSurface *s){
++    for(UIView *v in s.bars.keyEnumerator.allObjects){
++        if(objc_getAssociatedObject(v,&barKey)!=s.canvas)continue;
++        NSArray *old=[s.bars objectForKey:v];
++        v.backgroundColor=old[0]==NSNull.null?nil:old[0];v.hidden=[old[1] boolValue];
++        objc_setAssociatedObject(v,&barKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    }
++    [s.bars removeAllObjects];
++}
++static void clearBar(UIView *bar,NFBSurface *s,BOOL back){
++    if(!bar||[s.bars objectForKey:bar]||objc_getAssociatedObject(bar,&barKey))return;
++    [s.bars setObject:@[bar.backgroundColor?:NSNull.null,@(bar.hidden)] forKey:bar];
++    objc_setAssociatedObject(bar,&barKey,s.canvas,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    bar.backgroundColor=UIColor.clearColor;
++    if(back)bar.hidden=YES;
++    else for(UIView *v in bar.subviews)if([NSStringFromClass(v.class) containsString:@"BarBackground"]||[v isKindOfClass:UIVisualEffectView.class])clearBar(v,s,YES);
++}
++static NSString *screen(UIViewController *vc){
++    for(;vc;vc=vc.parentViewController){
++        NSString *n=NSStringFromClass(vc.class);
++        if([n containsString:@"ListDetails"]||[n containsString:@"PinnedTimelineViewController"])return @"list";
++        if([n containsString:@"HomeTimelineContainer"])return @"home";
++        if([n containsString:@"ConversationContainerViewController"])return @"thread";
++        if([n containsString:@"ProfileViewController"]||[n containsString:@"ProfileContainer"])return @"profile";
++    }return nil;
++}
++static void surface(UIView *v,NFBSurface *s,BOOL card){
++    if(!v)return;
++    UIColor *color=v.backgroundColor;
++    if(![s.colors objectForKey:v])[s.colors setObject:color?:NSNull.null forKey:v];
++    if(card){
++        UIColor *bg=color && CGColorGetAlpha(color.CGColor)>0?color:UIColor.systemBackgroundColor;
++        v.backgroundColor=[bg colorWithAlphaComponent:[prefs[@"card"] doubleValue]];
++    }else if(color && CGColorGetAlpha(color.CGColor)>0)v.backgroundColor=UIColor.clearColor;
++}
++static void updateTable(UITableView *t,UIViewController *vc,BOOL show){
++    setup();
++    NFBSurface *s=objc_getAssociatedObject(t,&stateKey);
++    if(s){
++        restoreBars(s);
++        for(UIView *v in s.colors.keyEnumerator.allObjects){
++            id c=[s.colors objectForKey:v];v.backgroundColor=c==NSNull.null?nil:c;
++            objc_setAssociatedObject(v,&cellKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        }
++        if(t.backgroundView==s.canvas)t.backgroundView=s.prior;
++        objc_setAssociatedObject(t,&stateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    }
++    if(!show||!vc)return;
++    NSString *scope=screen(vc);if(!scope)return;
++    [active addObject:t];
++    s=[NFBSurface new];s.owner=vc;s.rev=revision;s.scope=scope;
++    objc_setAssociatedObject(t,&stateKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    if(![prefs[@"enabled"] boolValue]||![prefs[scope] boolValue])return;
++    s.colors=[NSMapTable weakToStrongObjectsMapTable];s.bars=[NSMapTable weakToStrongObjectsMapTable];
++    s.prior=t.backgroundView;
++    s.canvas=[[UIView alloc]initWithFrame:t.bounds];s.canvas.backgroundColor=base();s.canvas.userInteractionEnabled=NO;
++    s.image=[[UIImageView alloc]initWithFrame:s.canvas.bounds];s.image.contentMode=UIViewContentModeScaleAspectFill;s.image.clipsToBounds=YES;
++    s.image.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
++    s.image.image=wall;s.image.alpha=[prefs[@"opacity"] doubleValue];[s.canvas addSubview:s.image];t.backgroundView=s.canvas;
++    if([prefs[@"header"] boolValue])clearBar(vc.navigationController.navigationBar,s,NO);
++    if([prefs[@"tabs"] boolValue])clearBar(vc.tabBarController.tabBar,s,NO);
++}
++%hook TFNItemsDataViewController
++- (void)viewDidAppear:(BOOL)animated {
++    %orig;
++    UITableView *t=(UITableView*)self.tableView;
++    if([t isKindOfClass:UITableView.class])updateTable(t,(UIViewController*)self,YES);
++}
++- (void)viewWillDisappear:(BOOL)animated {
++    UITableView *t=(UITableView*)self.tableView;
++    if(t && objc_getAssociatedObject(t,&stateKey))updateTable(t,nil,NO);
++    %orig;
++}
++%end
++%hook TFNTableView
++- (void)layoutSubviews {
++    %orig;
++    NFBSurface *s=objc_getAssociatedObject(self,&stateKey);
++    if(!s)return;
++    if(s.rev!=revision){updateTable(self,s.owner,YES);s=objc_getAssociatedObject(self,&stateKey);}
++    if(!s.canvas)return;
++    for(UITableViewCell *c in self.visibleCells){
++        if(objc_getAssociatedObject(c,&cellKey)==s.canvas)continue;
++        objc_setAssociatedObject(c,&cellKey,s.canvas,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        surface(c,s,YES);surface(c.contentView,s,NO);surface(c.backgroundView,s,NO);
++        for(UIView *v in c.contentView.subviews){
++            NSString *n=NSStringFromClass(v.class);
++            if([n containsString:@"TweetView"]||[n containsString:@"ItemView"]||[n containsString:@"CellView"])surface(v,s,NO);
++        }
++    }
++}
++%end
+diff --git a/src/Settings/Pages/AppearanceSettingsViewController.m b/src/Settings/Pages/AppearanceSettingsViewController.m
+index a53cc7e..39cdc75 100644
+--- a/src/Settings/Pages/AppearanceSettingsViewController.m
++++ b/src/Settings/Pages/AppearanceSettingsViewController.m
+@@ -55,6 +55,10 @@ extern void BHTDimSettingDidChange(BOOL enabled);
+     return [super tableView:tableView cellForRowAtIndexPath:indexPath];
+ }
+ 
++- (void)openPersonal:(id)sender {
++    UIViewController *vc = [[NSClassFromString(@"NFBPersonalSettings") alloc] init];
++    if (vc) [self.navigationController pushViewController:vc animated:YES];
++}
+ #pragma mark - Sub-page Navigation
+ 
+ - (void)showThemeViewController:(NSDictionary*)sender {

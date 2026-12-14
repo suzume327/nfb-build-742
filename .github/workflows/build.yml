@@ -9,6 +9,9 @@ jobs:
       BUILD_DIR: ${{ github.workspace }}/ffmpeg-build
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Sources
         run: |
           git clone --recursive --depth 1 -b v7.4.2 https://github.com/NeoFreeBird/app main
@@ -16,6 +19,7 @@ jobs:
           test "$(git rev-parse HEAD)" = 36c6f7af28dc14d390623c1be6f7a76cdd83c05a
           git fetch --depth 5 origin refs/pull/387/head
           git diff ae750c353a07c7ca325bde2c698ef38aaa9cc61c^ 3a9917cf95a5721ff98d698417f76fda532a571f | git apply
+          git apply ../personal.patch
           git diff --stat
       - name: Dependencies
         run: |
@@ -42,8 +46,12 @@ jobs:
           make SIDELOADED=1
           cp .theos/obj/debug/BHTwitter.dylib ../
           otool -L ../BHTwitter.dylib
+      - name: Launch template
+        run: xcrun ibtool --compile Personal.storyboardc Personal.storyboard --target-device iphone --minimum-deployment-target 15.0
       - uses: actions/upload-artifact@v4
         with:
           name: tweak
-          path: BHTwitter.dylib
+          path: |
+            BHTwitter.dylib
+            Personal.storyboardc/
           retention-days: 1
