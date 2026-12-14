@@ -3,7 +3,7 @@ on: [push, workflow_dispatch]
 permissions: {contents: read}
 jobs:
   tweak:
-    runs-on: ubuntu-24.04
+    runs-on: macos-latest
     env:
       THEOS: ${{ github.workspace }}/theos
       BUILD_DIR: ${{ github.workspace }}/ffmpeg-build
@@ -19,17 +19,9 @@ jobs:
           git diff --stat
       - name: Dependencies
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y libtinfo6 libxml2-dev libncurses-dev libz3-dev libplist-utils fakeroot libio-compress-perl
-          echo Linux
+          brew install make dpkg ldid
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
           git clone --recursive --depth 1 https://github.com/theos/theos theos
-          curl -fLsS https://github.com/L1ghtmann/swift-toolchain-linux/releases/latest/download/swift-6.0.2-ubuntu24.04.tar.xz -o tool.tar.xz
-          mkdir tc
-          tar xf tool.tar.xz -C tc
-          bin=$(find "$PWD/tc" -name clang -path '*/bin/clang' | head -1)
-          test -n "$bin"
-          mkdir -p "$THEOS/toolchain/linux"
-          ln -s "$(dirname "$(dirname "$bin")")" "$THEOS/toolchain/linux/iphone"
-          "$bin" --version
           git clone -n --depth=1 --filter=tree:0 https://github.com/xybp888/iOS-SDKs ios-sdks
           cd ios-sdks
           git sparse-checkout set --no-cone iPhoneOS26.5.sdk iPhoneOS16.5.sdk
@@ -39,7 +31,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: main/deps/ffmpeg-kit-next/build
-          key: linux-ffmpeg-742-v1
+          key: ffmpeg-742-v1
       - name: FFmpeg
         working-directory: main
         run: |
@@ -47,12 +39,11 @@ jobs:
       - name: Theos
         working-directory: main
         run: |
-          make SIDELOADED=1 SUBPROJECTS= TARGET_CODESIGN=/bin/true
+          make SIDELOADED=1
           cp .theos/obj/debug/BHTwitter.dylib ../
-          file ../BHTwitter.dylib
+          otool -L ../BHTwitter.dylib
       - uses: actions/upload-artifact@v4
         with:
           name: tweak
           path: BHTwitter.dylib
           retention-days: 1
-
