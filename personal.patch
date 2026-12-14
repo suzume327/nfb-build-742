@@ -161,10 +161,10 @@ index 8883579..a8ff2a6 100644
  
 diff --git a/src/Personal.x b/src/Personal.x
 new file mode 100644
-index 0000000..0ae3e85
+index 0000000..4b548c5
 --- /dev/null
 +++ b/src/Personal.x
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,467 @@
 +#import <UIKit/UIKit.h>
 +#import <PhotosUI/PhotosUI.h>
 +#import <CoreImage/CoreImage.h>
@@ -417,7 +417,7 @@ index 0000000..0ae3e85
 +static void visit(UIView *v,NFBPaint *p,CGFloat width,CGFloat height,int depth,NSMutableArray *trace){
 +    if(!v || depth>7)return;
 +    NSString *n=NSStringFromClass(v.class);
-+    if(protectedView(v,n))return;
++    if(protectedView(v,n) && ![n isEqual:@"T1StandardStatusView"])return;
 +    BOOL wide=v.bounds.size.width>=width*.88 && v.bounds.size.height>=MIN(44.,height*.65);
 +    BOOL post=[n containsString:@"StandardStatusView"]||[n containsString:@"TimelineTweetView"]||
 +        [n containsString:@"TweetView"]||[n containsString:@"StatusContentView"]||[n containsString:@"FocalStatusView"];
@@ -464,6 +464,11 @@ index 0000000..0ae3e85
 +        c.backgroundConfiguration=[UIBackgroundConfiguration clearConfiguration];p.applied=c.backgroundConfiguration;scan=YES;
 +    }
 +    strip(c,p);
++    if(!scan){
++        for(UIView *tracked in p.originals.keyEnumerator){
++            if(ink(tracked.layer.backgroundColor)||tracked.opaque){scan=YES;break;}
++        }
++    }
 +    if(scan){
 +        CGFloat w=c.bounds.size.width,h=c.bounds.size.height;
 +        NSMutableArray *trace=(!lastLayers && h>70 && [s.scope isEqual:@"home"])?[NSMutableArray array]:nil;
@@ -538,6 +543,7 @@ index 0000000..0ae3e85
 +    }
 +    if(!show||!vc)return;
 +    NSString *scope=screen(vc);if(!scope)return;
++
 +    [active addObject:t];
 +    s=[NFBSurface new];s.owner=vc;s.rev=revision;s.scope=scope;
 +    objc_setAssociatedObject(t,&stateKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -574,6 +580,8 @@ index 0000000..0ae3e85
 +    if(!s)return;
 +    if(s.rev!=revision){updateTable(self,s.owner,YES);s=objc_getAssociatedObject(self,&stateKey);}
 +    if(!s.canvas)return;
++    if(ink(self.backgroundColor.CGColor))
++        s.tint=[self.backgroundColor colorWithAlphaComponent:[prefs[@"card"] doubleValue]];
 +    strip(self,s.tablePaint);
 +    if(self.backgroundView!=s.canvas){s.prior=self.backgroundView;self.backgroundView=s.canvas;}
 +    for(UITableViewCell *c in self.visibleCells)applyRow(c,s,NO);
@@ -608,14 +616,11 @@ index 0000000..0ae3e85
 +    redraw((UITableViewCell*)self);
 +}
 +%end
-+%hook TFNDataViewCell
-+- (void)layoutSubviews {
++%hook TFNViewHostTableViewCell
++- (void)setBackgroundColor:(UIColor*)color {
 +    %orig;
-+    if([(id)self isKindOfClass:UITableViewCell.class])redraw((UITableViewCell*)self);
-+}
-+- (void)prepareForReuse {
-+    if([(id)self isKindOfClass:UITableViewCell.class])reuseRow((UITableViewCell*)self);
-+    %orig;
++    NFBPaint *p=objc_getAssociatedObject(self,&paintKey);
++    if(p && !p.busy && ink(color.CGColor))redraw((UITableViewCell*)self);
 +}
 +%end
 +%hook T1StandardStatusView
