@@ -23,6 +23,8 @@ jobs:
           git diff --stat
       - name: Dependencies
         run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          xcodebuild -version
           brew install make dpkg ldid
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
           git clone --recursive --depth 1 https://github.com/theos/theos theos
