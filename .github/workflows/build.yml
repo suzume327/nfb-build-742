@@ -1,0 +1,49 @@
+name: Compile
+on: [push, workflow_dispatch]
+permissions: {contents: read}
+jobs:
+  tweak:
+    runs-on: macos-latest
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      BUILD_DIR: ${{ github.workspace }}/ffmpeg-build
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - name: Sources
+        run: |
+          git clone --recursive --depth 1 -b v7.4.2 https://github.com/NeoFreeBird/app main
+          cd main
+          test "$(git rev-parse HEAD)" = 36c6f7af28dc14d390623c1be6f7a76cdd83c05a
+          git fetch --depth 5 origin refs/pull/387/head
+          git diff ae750c353a07c7ca325bde2c698ef38aaa9cc61c^ 3a9917cf95a5721ff98d698417f76fda532a571f | git apply
+          git diff --stat
+      - name: Dependencies
+        run: |
+          brew install make dpkg ldid
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          git clone --recursive --depth 1 https://github.com/theos/theos theos
+          git clone -n --depth=1 --filter=tree:0 https://github.com/xybp888/iOS-SDKs ios-sdks
+          cd ios-sdks
+          git sparse-checkout set --no-cone iPhoneOS26.5.sdk iPhoneOS16.5.sdk
+          git checkout
+          mkdir -p "$THEOS/sdks"
+          mv *.sdk "$THEOS/sdks/"
+      - uses: actions/cache@v4
+        with:
+          path: main/deps/ffmpeg-kit-next/build
+          key: ffmpeg-742-v1
+      - name: FFmpeg
+        working-directory: main
+        run: |
+          if [[ ! -f deps/ffmpeg-kit-next/build/lib/libffmpegkit.a ]]; then deps/ffmpeg-kit-next/build-ffmpeg.sh; fi
+      - name: Theos
+        working-directory: main
+        run: |
+          make SIDELOADED=1
+          cp .theos/obj/debug/BHTwitter.dylib ../
+          otool -L ../BHTwitter.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tweak
+          path: BHTwitter.dylib
+          retention-days: 1
