@@ -161,10 +161,10 @@ index 8883579..a8ff2a6 100644
  
 diff --git a/src/Personal.x b/src/Personal.x
 new file mode 100644
-index 0000000..e3e5974
+index 0000000..0ae3e85
 --- /dev/null
 +++ b/src/Personal.x
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,462 @@
 +#import <UIKit/UIKit.h>
 +#import <PhotosUI/PhotosUI.h>
 +#import <CoreImage/CoreImage.h>
@@ -177,7 +177,8 @@ index 0000000..e3e5974
 +static UIImage *wall;
 +static NSInteger revision, generation;
 +static NSHashTable *active;
-+static char stateKey,cellKey,barKey;
++static char stateKey,barKey;
++static NSString *lastLayers;
 +static NSString *filePath(void){
 +    return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"NFBPersonal/photo.jpg"];
 +}
@@ -226,7 +227,12 @@ index 0000000..e3e5974
 +@end
 +@implementation NFBPersonalSettings
 +- (instancetype)init {return [super initWithStyle:UITableViewStyleInsetGrouped];}
-+- (void)viewDidLoad { [super viewDidLoad];setup();self.title=@"カスタム背景"; }
++- (void)viewDidLoad { [super viewDidLoad];setup();self.title=@"カスタム背景";
++    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc]initWithTitle:@"描画診断" style:UIBarButtonItemStylePlain target:self action:@selector(showLayers)]; }
++- (void)showLayers {
++    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"直近のホーム背景" message:lastLayers?:@"背景を有効にしてホームを表示してください。" preferredStyle:UIAlertControllerStyleAlert];
++    [a addAction:[UIAlertAction actionWithTitle:@"閉じる" style:UIAlertActionStyleCancel handler:nil]];
++    [self presentViewController:a animated:YES completion:nil]; }
 +- (NSArray*)keys {return @[@"enabled",@"photo",@"rgb",@"brightness",@"blur",@"opacity",@"card",@"header",@"tabs",@"home",@"list",@"profile",@"thread",@"reset",@"follow"];}
 +- (NSInteger)numberOfSectionsInTableView:(UITableView*)t{return 4;}
 +- (NSInteger)tableView:(UITableView*)t numberOfRowsInSection:(NSInteger)s{return [(@[@9,@4,@1,@1])[s] integerValue];}
@@ -306,10 +312,13 @@ index 0000000..e3e5974
 +}
 +@end
 +
++@class NFBPaint;
 +@interface NFBSurface : NSObject
 +@property(nonatomic,strong) UIView *prior;
 +@property(nonatomic,strong) UIView *canvas;
-+@property(nonatomic,strong) UIImageView *image;
++@property(nonatomic,strong) UIColor *tint;
++@property(nonatomic,strong) NFBPaint *tablePaint;
++@property(nonatomic,strong) NSMutableArray *barPapers;
 +@property(nonatomic,weak) UIViewController *owner;
 +@property(nonatomic,copy) NSString *scope;
 +@property(nonatomic,strong) NSMapTable *colors;
@@ -318,7 +327,164 @@ index 0000000..e3e5974
 +@end
 +@implementation NFBSurface
 +@end
++
++static char paintKey;
++@interface NFBPaper : UIView
++@property(nonatomic,strong) UIImage *picture;
++@property(nonatomic) CGFloat strength;
++@end
++@implementation NFBPaper
++- (void)drawRect:(CGRect)rect {
++    UIImage *im=self.picture;
++    if(!im || !self.window || im.size.width<=0 || im.size.height<=0)return;
++    CGRect target=[self convertRect:self.window.bounds fromView:self.window];
++    CGFloat zoom=MAX(target.size.width/im.size.width,target.size.height/im.size.height);
++    CGSize size=CGSizeMake(im.size.width*zoom,im.size.height*zoom);
++    [im drawInRect:CGRectMake(CGRectGetMidX(target)-size.width/2,CGRectGetMidY(target)-size.height/2,size.width,size.height)
++         blendMode:kCGBlendModeNormal alpha:self.strength];
++}
++- (void)didMoveToWindow { [super didMoveToWindow];[self setNeedsDisplay]; }
++@end
++static NFBPaper *paper(CGRect frame){
++    NFBPaper *v=[[NFBPaper alloc]initWithFrame:frame];v.backgroundColor=base();v.userInteractionEnabled=NO;
++    v.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
++    v.picture=wall;v.strength=[prefs[@"opacity"] doubleValue];v.contentMode=UIViewContentModeRedraw;return v;
++}
++@interface NFBPaint : NSObject
++@property(nonatomic,strong) NSMapTable *originals;
++@property(nonatomic,strong) NSMapTable *layers;
++@property(nonatomic,strong) NSMapTable *effects;
++@property(nonatomic,strong) UIBackgroundConfiguration *config;
++@property(nonatomic,strong) UIBackgroundConfiguration *applied;
++@property(nonatomic) BOOL automatic,busy;
++@property(nonatomic,strong) CALayer *fill;
++@property(nonatomic,weak) NFBSurface *owner;
++@end
++@implementation NFBPaint
++- (instancetype)init {
++    if((self=[super init])){
++        _originals=[NSMapTable weakToStrongObjectsMapTable];
++        _layers=[NSMapTable weakToStrongObjectsMapTable];
++        _effects=[NSMapTable weakToStrongObjectsMapTable];
++    }return self;
++}
++@end
++static BOOL ink(CGColorRef c){return c && CGColorGetAlpha(c)>0.001;}
++static void strip(UIView *v,NFBPaint *p){
++    if(!v)return;
++    CALayer *l=v.layer;
++    UIColor *color=v.backgroundColor;
++    NSArray *old=[p.originals objectForKey:v];
++    if(old&&!v.opaque&&!l.opaque&&!ink(color.CGColor)&&!ink(l.backgroundColor))return;
++    UIColor *layer=l.backgroundColor?[UIColor colorWithCGColor:l.backgroundColor]:nil;
++    [p.originals setObject:@[old&&!ink(color.CGColor)?old[0]:(color?:NSNull.null),
++                            old&&!ink(layer.CGColor)?old[1]:(layer?:NSNull.null),
++                            old?old[2]:@(v.opaque),old?old[3]:@(l.opaque)] forKey:v];
++    if(ink(color.CGColor))v.backgroundColor=UIColor.clearColor;
++    if(ink(l.backgroundColor))l.backgroundColor=UIColor.clearColor.CGColor;
++    if(v.opaque)v.opaque=NO;
++    if(l.opaque)l.opaque=NO;
++}
++static void restorePaint(NFBPaint *p,UITableViewCell *c){
++    if(!p || p.busy)return;
++    p.busy=YES;
++    if(c)objc_setAssociatedObject(c,&paintKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    [p.fill removeFromSuperlayer];
++    if(c && p.config){
++        c.automaticallyUpdatesBackgroundConfiguration=p.automatic;
++        if([c.backgroundConfiguration isEqual:p.applied])c.backgroundConfiguration=p.config;
++    }
++    for(UIView *v in p.originals.keyEnumerator.allObjects){
++        NSArray *a=[p.originals objectForKey:v];
++        if(!ink(v.backgroundColor.CGColor))v.backgroundColor=a[0]==NSNull.null?nil:a[0];
++        if(!ink(v.layer.backgroundColor)||a[0]!=NSNull.null)
++            v.layer.backgroundColor=a[1]==NSNull.null?NULL:((UIColor*)a[1]).CGColor;
++        v.opaque=[a[2] boolValue];v.layer.opaque=[a[3] boolValue];
++    }
++    for(CALayer *l in p.layers.keyEnumerator.allObjects){
++        NSArray *a=[p.layers objectForKey:l];l.backgroundColor=((UIColor*)a[0]).CGColor;l.opaque=[a[1] boolValue];
++    }
++    for(UIVisualEffectView *e in p.effects.keyEnumerator.allObjects)e.effect=[p.effects objectForKey:e];
++    p.busy=NO;
++}
++static BOOL protectedView(UIView *v,NSString *n){
++    if([v isKindOfClass:UILabel.class]||[v isKindOfClass:UIImageView.class]||[v isKindOfClass:UIControl.class]||
++       [v isKindOfClass:UIScrollView.class]||[v isKindOfClass:UICollectionViewCell.class])return YES;
++    for(NSString *part in @[@"Avatar",@"ProfileImage",@"Media",@"Photo",@"Video",@"Player",@"Button",@"Label",@"Text",@"Quote",@"Card",@"Poll",@"Sensitive",@"Interstitial",@"Attachment",@"Action",@"Badge",@"Highlight",@"Selected",@"Separator",@"LinkPreview"])
++        if([n containsString:part])return YES;
++    return NO;
++}
++static void visit(UIView *v,NFBPaint *p,CGFloat width,CGFloat height,int depth,NSMutableArray *trace){
++    if(!v || depth>7)return;
++    NSString *n=NSStringFromClass(v.class);
++    if(protectedView(v,n))return;
++    BOOL wide=v.bounds.size.width>=width*.88 && v.bounds.size.height>=MIN(44.,height*.65);
++    BOOL post=[n containsString:@"StandardStatusView"]||[n containsString:@"TimelineTweetView"]||
++        [n containsString:@"TweetView"]||[n containsString:@"StatusContentView"]||[n containsString:@"FocalStatusView"];
++    BOOL backing=[n containsString:@"Background"]||[n containsString:@"Backdrop"];
++    BOOL container=depth==0||post||(wide&&(backing||[v isMemberOfClass:UIView.class]||
++        [n containsString:@"Container"]||[n containsString:@"Host"]||[n containsString:@"DataView"]||
++        [n containsString:@"ContentView"]||[n containsString:@"CellView"]||[n containsString:@"ItemView"]||
++        (v.bounds.size.height>=height*.85 && v.subviews.count>0)));
++    if(trace && trace.count<14 && (wide||post||depth==0)){
++        BOOL custom=class_getMethodImplementation(v.class,@selector(drawRect:))!=class_getMethodImplementation(UIView.class,@selector(drawRect:));
++        [trace addObject:[NSString stringWithFormat:@"%@  %@%@%@",n,ink(v.backgroundColor.CGColor)?@"V":@"-",ink(v.layer.backgroundColor)?@"L":@"-",custom?@"D":@"-"]];
++    }
++    if([v isKindOfClass:UIVisualEffectView.class]){
++        UIVisualEffectView *fx=(id)v;
++        if((depth==0||backing)&&wide&&fx.effect && !fx.contentView.subviews.count){[p.effects setObject:fx.effect forKey:fx];fx.effect=nil;}
++        return;
++    }
++    if(container){
++        strip(v,p);
++        for(CALayer *l in v.layer.sublayers){
++            if(l==p.fill||l.delegate||l.contents||![l isMemberOfClass:CALayer.class]||!ink(l.backgroundColor))continue;
++            if(l.bounds.size.width<width*.90||l.bounds.size.height<height*.75)continue;
++            [p.layers setObject:@[[UIColor colorWithCGColor:l.backgroundColor],@(l.opaque)] forKey:l];
++            l.backgroundColor=UIColor.clearColor.CGColor;l.opaque=NO;
++        }
++    }
++    if(depth==0||wide||post)for(UIView *child in v.subviews)visit(child,p,width,height,depth+1,trace);
++}
++static void applyRow(UITableViewCell *c,NFBSurface *s,BOOL scan){
++    if(!s.canvas||!c)return;
++    NFBPaint *p=objc_getAssociatedObject(c,&paintKey);
++    if(p.busy)return;
++    if(p && p.owner!=s){restorePaint(p,c);p=nil;}
++    if(!p){
++        p=[NFBPaint new];p.owner=s;p.fill=[CALayer layer];p.fill.name=@"NFBRowTint";
++        objc_setAssociatedObject(c,&paintKey,p,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        [s.colors setObject:p forKey:c];scan=YES;
++    }
++    p.busy=YES;
++    UIBackgroundConfiguration *cfg=c.backgroundConfiguration;
++    if(cfg && ![cfg isEqual:p.applied]){
++        if(!p.config)p.automatic=c.automaticallyUpdatesBackgroundConfiguration;
++        p.config=cfg;c.automaticallyUpdatesBackgroundConfiguration=NO;
++        c.backgroundConfiguration=[UIBackgroundConfiguration clearConfiguration];p.applied=c.backgroundConfiguration;scan=YES;
++    }
++    strip(c,p);
++    if(scan){
++        CGFloat w=c.bounds.size.width,h=c.bounds.size.height;
++        NSMutableArray *trace=(!lastLayers && h>70 && [s.scope isEqual:@"home"])?[NSMutableArray array]:nil;
++        if(trace)[trace addObject:[NSString stringWithFormat:@"%@ config=%@",NSStringFromClass(c.class),p.config?@"yes":@"no"]];
++        visit(c.contentView,p,w,h,0,trace);
++        if(c.backgroundView)visit(c.backgroundView,p,w,h,0,trace);
++        for(UIView *v in c.subviews)if(v!=c.contentView&&v!=c.backgroundView&&v!=c.selectedBackgroundView)
++            visit(v,p,w,h,1,trace);
++        if(trace.count>1)lastLayers=[trace componentsJoinedByString:@"\n"];
++    }
++    [CATransaction begin];[CATransaction setDisableActions:YES];
++    if(p.fill.superlayer!=c.layer)[c.layer insertSublayer:p.fill atIndex:0];
++    if(!CGRectEqualToRect(p.fill.frame,c.bounds))p.fill.frame=c.bounds;
++    UIColor *bg=s.tint;
++    CGColorRef color=[bg resolvedColorWithTraitCollection:c.traitCollection].CGColor;
++    if(!p.fill.backgroundColor||!CGColorEqualToColor(p.fill.backgroundColor,color))p.fill.backgroundColor=color;
++    [CATransaction commit];p.busy=NO;
++}
++
 +static void restoreBars(NFBSurface *s){
++    for(UIView *v in s.barPapers)[v removeFromSuperview];
 +    for(UIView *v in s.bars.keyEnumerator.allObjects){
 +        if(objc_getAssociatedObject(v,&barKey)!=s.canvas)continue;
 +        NSArray *old=[s.bars objectForKey:v];
@@ -333,25 +499,21 @@ index 0000000..e3e5974
 +    objc_setAssociatedObject(bar,&barKey,s.canvas,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 +    bar.backgroundColor=UIColor.clearColor;
 +    if(back)bar.hidden=YES;
-+    else for(UIView *v in bar.subviews)if([NSStringFromClass(v.class) containsString:@"BarBackground"]||[v isKindOfClass:UIVisualEffectView.class])clearBar(v,s,YES);
++    else {
++        NFBPaper *bg=paper(bar.bounds);
++        [bar insertSubview:bg atIndex:0];[s.barPapers addObject:bg];
++    }
++    if(!back)for(UIView *v in bar.subviews)if([NSStringFromClass(v.class) containsString:@"BarBackground"]||([v isKindOfClass:UIVisualEffectView.class] && !((UIVisualEffectView*)v).contentView.subviews.count))clearBar(v,s,YES);
 +}
 +static NSString *screen(UIViewController *vc){
 +    for(;vc;vc=vc.parentViewController){
 +        NSString *n=NSStringFromClass(vc.class);
++        if([n containsString:@"Compose"]||[n containsString:@"Settings"]||[n containsString:@"DirectMessage"]||[n containsString:@"ChatView"])return nil;
 +        if([n containsString:@"ListDetails"]||[n containsString:@"PinnedTimelineViewController"])return @"list";
 +        if([n containsString:@"HomeTimelineContainer"])return @"home";
 +        if([n containsString:@"ConversationContainerViewController"])return @"thread";
 +        if([n containsString:@"ProfileViewController"]||[n containsString:@"ProfileContainer"])return @"profile";
 +    }return nil;
-+}
-+static void surface(UIView *v,NFBSurface *s,BOOL card){
-+    if(!v)return;
-+    UIColor *color=v.backgroundColor;
-+    if(![s.colors objectForKey:v])[s.colors setObject:color?:NSNull.null forKey:v];
-+    if(card){
-+        UIColor *bg=color && CGColorGetAlpha(color.CGColor)>0?color:UIColor.systemBackgroundColor;
-+        v.backgroundColor=[bg colorWithAlphaComponent:[prefs[@"card"] doubleValue]];
-+    }else if(color && CGColorGetAlpha(color.CGColor)>0)v.backgroundColor=UIColor.clearColor;
 +}
 +static void locateTabBar(UIView *v,NFBSurface *s,int depth){
 +    if(!v||depth<0||v.hidden||[v isKindOfClass:UIScrollView.class])return;
@@ -366,10 +528,11 @@ index 0000000..e3e5974
 +    NFBSurface *s=objc_getAssociatedObject(t,&stateKey);
 +    if(s){
 +        restoreBars(s);
-+        for(UIView *v in s.colors.keyEnumerator.allObjects){
-+            id c=[s.colors objectForKey:v];v.backgroundColor=c==NSNull.null?nil:c;
-+            objc_setAssociatedObject(v,&cellKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        for(UITableViewCell *v in s.colors.keyEnumerator.allObjects){
++            NFBPaint *p=[s.colors objectForKey:v];
++            if(objc_getAssociatedObject(v,&paintKey)==p)restorePaint(p,v);
 +        }
++        restorePaint(s.tablePaint,nil);
 +        if(s.canvas && t.backgroundView==s.canvas)t.backgroundView=s.prior;
 +        objc_setAssociatedObject(t,&stateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 +    }
@@ -381,10 +544,14 @@ index 0000000..e3e5974
 +    if(![prefs[@"enabled"] boolValue]||![prefs[scope] boolValue])return;
 +    s.colors=[NSMapTable weakToStrongObjectsMapTable];s.bars=[NSMapTable weakToStrongObjectsMapTable];
 +    s.prior=t.backgroundView;
-+    s.canvas=[[UIView alloc]initWithFrame:t.bounds];s.canvas.backgroundColor=base();s.canvas.userInteractionEnabled=NO;
-+    s.image=[[UIImageView alloc]initWithFrame:s.canvas.bounds];s.image.contentMode=UIViewContentModeScaleAspectFill;s.image.clipsToBounds=YES;
-+    s.image.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-+    s.image.image=wall;s.image.alpha=[prefs[@"opacity"] doubleValue];[s.canvas addSubview:s.image];t.backgroundView=s.canvas;
++    if([scope isEqual:@"home"])lastLayers=nil;
++    UIColor *theme=t.backgroundColor;
++    if(!ink(theme.CGColor))theme=vc.viewIfLoaded.backgroundColor;
++    if(!ink(theme.CGColor))theme=UIColor.systemBackgroundColor;
++    s.tint=[theme colorWithAlphaComponent:[prefs[@"card"] doubleValue]];
++    s.tablePaint=[NFBPaint new];strip(t,s.tablePaint);
++    s.canvas=paper(t.bounds);t.backgroundView=s.canvas;
++    s.barPapers=[NSMutableArray array];
 +    if([prefs[@"header"] boolValue])clearBar(vc.navigationController.navigationBar,s,NO);
 +    if([prefs[@"tabs"] boolValue])locateTabBar(t.window,s,9);
 +}
@@ -407,14 +574,56 @@ index 0000000..e3e5974
 +    if(!s)return;
 +    if(s.rev!=revision){updateTable(self,s.owner,YES);s=objc_getAssociatedObject(self,&stateKey);}
 +    if(!s.canvas)return;
-+    for(UITableViewCell *c in self.visibleCells){
-+        if(objc_getAssociatedObject(c,&cellKey)==s.canvas)continue;
-+        objc_setAssociatedObject(c,&cellKey,s.canvas,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-+        surface(c,s,YES);surface(c.contentView,s,NO);surface(c.backgroundView,s,NO);
-+        for(UIView *v in c.contentView.subviews){
-+            NSString *n=NSStringFromClass(v.class);
-+            if([n containsString:@"TweetView"]||[n containsString:@"ItemView"]||[n containsString:@"CellView"])surface(v,s,NO);
-+        }
++    strip(self,s.tablePaint);
++    if(self.backgroundView!=s.canvas){s.prior=self.backgroundView;self.backgroundView=s.canvas;}
++    for(UITableViewCell *c in self.visibleCells)applyRow(c,s,NO);
++}
++- (void)traitCollectionDidChange:(UITraitCollection*)previous {
++    %orig;
++    NFBSurface *s=objc_getAssociatedObject(self,&stateKey);
++    if(s.canvas && [self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previous]){
++        s.rev=-1;[self setNeedsLayout];
++    }
++}
++%end
++static void redraw(UITableViewCell *c){
++    NFBPaint *p=objc_getAssociatedObject(c,&paintKey);
++    if(p && !p.busy)applyRow(c,p.owner,YES);
++}
++static void reuseRow(UITableViewCell *c){
++    NFBPaint *p=objc_getAssociatedObject(c,&paintKey);
++    if(p){[p.owner.colors removeObjectForKey:c];restorePaint(p,c);}
++}
++%hook TFNTableViewCell
++- (void)layoutSubviews {
++    %orig;
++    redraw((UITableViewCell*)self);
++}
++- (void)prepareForReuse {
++    reuseRow((UITableViewCell*)self);
++    %orig;
++}
++- (void)updateConfigurationUsingState:(UICellConfigurationState*)state {
++    %orig;
++    redraw((UITableViewCell*)self);
++}
++%end
++%hook TFNDataViewCell
++- (void)layoutSubviews {
++    %orig;
++    if([(id)self isKindOfClass:UITableViewCell.class])redraw((UITableViewCell*)self);
++}
++- (void)prepareForReuse {
++    if([(id)self isKindOfClass:UITableViewCell.class])reuseRow((UITableViewCell*)self);
++    %orig;
++}
++%end
++%hook T1StandardStatusView
++- (void)layoutSubviews {
++    %orig;
++    UIView *v=(UIView*)self;
++    for(int i=0;v && i<10;i++,v=v.superview){
++        if([v isKindOfClass:UITableViewCell.class]){redraw((UITableViewCell*)v);break;}
 +    }
 +}
 +%end
